@@ -7,7 +7,7 @@ from typing import Tuple
 import typer
 from rich.console import RenderableType
 from rich.panel import Panel
-from rich.prompt import Confirm
+from rich.prompt import Confirm, IntPrompt
 from rich.table import Table
 
 from airpods.logging import PALETTE, console
@@ -102,6 +102,27 @@ def confirm_action(message: str, *, default: bool = False) -> bool:
     except EOFError:  # pragma: no cover - interactive guard
         console.print("[warn]No input detected; cancelling.[/]")
         raise typer.Abort()
+
+
+def choose_option(message: str, options: list[str], *, default: int = 0) -> int:
+    """Show a numbered list and return the zero-based index the user picks."""
+    for idx, option in enumerate(options, start=1):
+        console.print(f"  [accent]{idx}[/] {option}")
+    try:
+        choice = IntPrompt.ask(
+            f"[accent]?[/] {message}",
+            choices=[str(i) for i in range(1, len(options) + 1)],
+            default=default + 1,
+            show_default=True,
+            console=console,
+        )
+    except KeyboardInterrupt:  # pragma: no cover - interactive guard
+        console.print("[warn]Prompt cancelled by user.[/]")
+        raise typer.Abort()
+    except EOFError:  # pragma: no cover - interactive guard
+        console.print("[warn]No input detected; cancelling.[/]")
+        raise typer.Abort()
+    return choice - 1
 
 
 def _clean_detail(name: str, detail: str) -> str:

@@ -59,6 +59,25 @@ def is_mmproj(path: str) -> bool:
     return "mmproj" in Path(path).name.lower()
 
 
+_SPLIT_PART = re.compile(r"-(\d+)-of-\d+\.gguf$", re.IGNORECASE)
+
+
+def list_local_models() -> List[str]:
+    """Return launchable GGUF filenames in the store (no mmproj or later split parts)."""
+    root = gguf_models_dir()
+    if not root.is_dir():
+        return []
+    names = []
+    for path in sorted(root.glob("*.gguf")):
+        if is_mmproj(path.name):
+            continue
+        part = _SPLIT_PART.search(path.name)
+        if part and int(part.group(1)) != 1:
+            continue
+        names.append(path.name)
+    return names
+
+
 def group_model_files(files: List[dict]) -> List[List[dict]]:
     """Group non-mmproj GGUF files, keeping split shards together."""
     groups: dict[str, List[dict]] = {}

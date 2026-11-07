@@ -23,6 +23,8 @@ airpods config set services.llamacpp.default_model_url '' --type str
 airpods start llamacpp --wait
 ```
 
+To launch a different stored model once without changing configuration, use `airpods start llamacpp --model my-model.gguf` (`-m`). When llama.cpp is the only service being started, more than one GGUF is in the store, and the terminal is interactive, `airpods start llamacpp` shows a numbered picker (the configured default is preselected). `--yes` or non-interactive use skips the picker and uses `default_model`.
+
 Replace the example URL with a direct GGUF download URL. Clearing `default_model_url` prevents startup from fetching the previous default under the new filename if your model is missing. If the service is already running, stop it before starting with a different model or configuration.
 
 The default model argument follows `default_model` through a template. Configure server arguments as a mapping:

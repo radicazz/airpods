@@ -33,6 +33,60 @@ from .. import pull as _pull
 import airpods.launch as _launch
 
 
+def _configured_llamacpp_model() -> Optional[str]:
+    cfg = get_config().services.get("llamacpp")
+    arg = (cfg.command_args or {}).get("model") if cfg else None
+    if isinstance(arg, str) and arg.startswith("/models/"):
+        return arg[len("/models/") :]
+    return None
+
+
+def _with_llamacpp_model(spec: ServiceSpec, filename: str):
+    from dataclasses import replace
+
+    command = list(spec.command or [])
+    target = f"/models/{filename}"
+    if "--model" in command and command.index("--model") + 1 < len(command):
+        command[command.index("--model") + 1] = target
+    else:
+        command += ["--model", target]
+    return replace(spec, command=command)
+
+
+def _select_llamacpp_model(
+    specs: list[ServiceSpec], *, requested: Optional[str], sole_target: bool, yes: bool
+) -> Optional[str]:
+    """Pick the GGUF for this launch: --model, else a prompt when several exist."""
+    if not any(s.name == "llamacpp" for s in specs):
+        if requested:
+            console.print("[error]--model only applies to llamacpp.[/]")
+            raise typer.Exit(code=1)
+        return None
+    available = gguf.list_local_models()
+    if requested:
+        name = requested if requested.endswith(".gguf") else f"{requested}.gguf"
+        match = next((m for m in available if m == requested or m == name), None)
+        if match is None:
+            console.print(f"[error]GGUF not found in store: {requested}[/]")
+            console.print(
+                "[info]Available: " + (", ".join(available) or "none") + "[/]"
+            )
+            console.print("[info]Run `airpods gguf list` or `airpods gguf pull`.[/]")
+            raise typer.Exit(code=1)
+        return match
+    if not sole_target or yes or len(available) < 2:
+        return None
+    import sys
+
+    if not sys.stdin.isatty():
+        return None
+    current = _configured_llamacpp_model()
+    default = available.index(current) if current in available else 0
+    labels = [f"{m} [muted](default)[/]" if m == current else m for m in available]
+    console.print("[bold]Multiple GGUF models available:[/]")
+    return available[ui.choose_option("Model to launch", labels, default=default)]
+
+
 def register(app: typer.Typer) -> CommandMap:
     @app.command(context_settings=COMMAND_CONTEXT)
     def start(
@@ -61,6 +115,12 @@ def register(app: typer.Typer) -> CommandMap:
             False,
             "--wait",
             help="Wait for HTTP health checks before returning (may take a while for some services).",
+        ),
+        model: Optional[str] = typer.Option(
+            None,
+            "--model",
+            "-m",
+            help="llama.cpp only: GGUF filename in the model store to launch (overrides default_model for this start).",
         ),
         yes: bool = typer.Option(
             False,
@@ -122,6 +182,19 @@ def register(app: typer.Typer) -> CommandMap:
             gpu_available=gpu_available,
             gpu_passthrough_ready=manager.gpu_device_flag is not None,
         )
+
+        selected_model = (
+            _select_llamacpp_model(
+                specs, requested=model, sole_target=len(specs) == 1, yes=yes
+            )
+            if not pre_fetch
+            else None
+        )
+        if selected_model:
+            specs = [
+                _with_llamacpp_model(s, selected_model) if s.name == "llamacpp" else s
+                for s in specs
+            ]
 
         if pre_fetch:
             specs_for_download: list[ServiceSpec] = []
@@ -293,6 +366,8 @@ def register(app: typer.Typer) -> CommandMap:
             model_arg = None
             if llamacpp_cfg.command_args:
                 model_arg = llamacpp_cfg.command_args.get("model")
+            if selected_model:
+                model_arg = None  # chosen from the store, already validated
             if isinstance(model_arg, str) and model_arg.startswith("/models/"):
                 rel = model_arg[len("/models/") :]
                 host_models = state.resolve_volume_path("airpods_models/gguf")
