@@ -24,10 +24,16 @@ def isolate_config(tmp_path, monkeypatch):
     original_config = copy.deepcopy(defaults.DEFAULT_CONFIG_DICT)
     defaults.DEFAULT_CONFIG_DICT["dependencies"]["skip_checks"] = True
 
+    from airpods import system
+
+    system.clear_gpu_cache()
     state.clear_state_root_override()
     locate_config_file.cache_clear()
     refresh_cli_context()
+    # Registry construction probes the GPU; never leak the host's real result.
+    system.clear_gpu_cache()
     yield
+    system.clear_gpu_cache()
 
     # Restore original config after test
     defaults.DEFAULT_CONFIG_DICT.clear()

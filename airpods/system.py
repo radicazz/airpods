@@ -39,8 +39,24 @@ def check_dependency(
     return CheckResult(name=name, ok=True, detail="available")
 
 
+# nvidia-smi is slow (hundreds of ms) and GPU topology does not change during a
+# single CLI invocation, so probe results are memoized per process.
+_GPU_CACHE: dict[str, object] = {}
+
+
+def clear_gpu_cache() -> None:
+    """Forget memoized GPU probe results (tests and long-lived callers)."""
+    _GPU_CACHE.clear()
+
+
 def detect_gpu() -> Tuple[bool, str]:
-    """Detect NVIDIA GPU via nvidia-smi; fail softly."""
+    """Detect NVIDIA GPU via nvidia-smi; fail softly. Memoized per process."""
+    if "gpu" not in _GPU_CACHE:
+        _GPU_CACHE["gpu"] = _detect_gpu_uncached()
+    return _GPU_CACHE["gpu"]  # type: ignore[return-value]
+
+
+def _detect_gpu_uncached() -> Tuple[bool, str]:
     if shutil.which("nvidia-smi") is None:
         return False, "nvidia-smi not found"
     ok, output = _run_command(
@@ -55,6 +71,15 @@ def detect_gpu() -> Tuple[bool, str]:
 
 
 def detect_cuda_compute_capability() -> Tuple[bool, str, Optional[Tuple[int, int]]]:
+    """Detect NVIDIA GPU compute capability; memoized per process."""
+    if "cuda" not in _GPU_CACHE:
+        _GPU_CACHE["cuda"] = _detect_cuda_compute_capability_uncached()
+    return _GPU_CACHE["cuda"]  # type: ignore[return-value]
+
+
+def _detect_cuda_compute_capability_uncached() -> Tuple[
+    bool, str, Optional[Tuple[int, int]]
+]:
     """Detect NVIDIA GPU compute capability via nvidia-smi; fail softly.
 
     Returns:

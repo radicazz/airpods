@@ -66,6 +66,7 @@ def test_detect_gpu(monkeypatch, which, run, expected):
 
 def test_detect_cuda_compute_capability(monkeypatch):
     monkeypatch.setattr(system.shutil, "which", lambda _n: None)
+    system.clear_gpu_cache()
     assert system.detect_cuda_compute_capability() == (
         False,
         "nvidia-smi not found",
@@ -74,15 +75,37 @@ def test_detect_cuda_compute_capability(monkeypatch):
 
     monkeypatch.setattr(system.shutil, "which", lambda _n: "/x")
     monkeypatch.setattr(system, "_run_command", lambda _a: (False, ""))
+    system.clear_gpu_cache()
     assert system.detect_cuda_compute_capability()[0] is False
 
     monkeypatch.setattr(system, "_run_command", lambda _a: (True, ""))
+    system.clear_gpu_cache()
     assert system.detect_cuda_compute_capability()[1] == "no GPUs detected"
 
     monkeypatch.setattr(
         system, "_run_command", lambda _a: (True, "NVIDIA GTX 1650, 7.5")
     )
+    system.clear_gpu_cache()
     assert system.detect_cuda_compute_capability() == (True, "NVIDIA GTX 1650", (7, 5))
 
     monkeypatch.setattr(system, "_run_command", lambda _a: (True, "garbage"))
+    system.clear_gpu_cache()
     assert system.detect_cuda_compute_capability()[0] is False
+
+
+def test_gpu_probes_are_memoized(monkeypatch):
+    calls = []
+
+    def fake_run(args):
+        calls.append(args)
+        return True, "NVIDIA GTX 1650, 7.5"
+
+    monkeypatch.setattr(system.shutil, "which", lambda _n: "/x")
+    monkeypatch.setattr(system, "_run_command", fake_run)
+    for _ in range(3):
+        assert system.detect_cuda_compute_capability()[0] is True
+    assert len(calls) == 1
+
+    system.clear_gpu_cache()
+    system.detect_cuda_compute_capability()
+    assert len(calls) == 2
