@@ -39,10 +39,11 @@ def test_open_webui_ollama_env_when_enabled():
         "open-webui", config.services["open-webui"], config
     )
 
-    # Ollama env vars should be present
+    # Only the native Ollama connection: pointing the OpenAI connection at
+    # Ollama's /v1 too would list every model twice in Open WebUI.
     assert spec.env["OLLAMA_BASE_URL"] == "http://localhost:11434"
-    assert spec.env["OPENAI_API_BASE_URL"] == "http://localhost:11434/v1"
-    assert spec.env["OPENAI_API_KEY"] == "ollama"
+    assert "OPENAI_API_BASE_URL" not in spec.env
+    assert "OPENAI_API_KEY" not in spec.env
 
     # Basic env vars should still be present
     assert "PORT" in spec.env
@@ -61,7 +62,6 @@ def test_open_webui_ollama_env_with_custom_port():
 
     # Ollama env vars should use custom port
     assert spec.env["OLLAMA_BASE_URL"] == "http://localhost:12345"
-    assert spec.env["OPENAI_API_BASE_URL"] == "http://localhost:12345/v1"
 
 
 def test_reload_registry_respects_auto_configure_flag():

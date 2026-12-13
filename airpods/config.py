@@ -9,6 +9,7 @@ from airpods.configuration import get_config
 from airpods.configuration.errors import ConfigurationError
 from airpods.configuration.schema import AirpodsConfig, ServiceConfig, CommandArgValue
 from airpods.services import ServiceRegistry, ServiceSpec, VolumeMount
+from airpods.connections import connection_env
 from airpods.cuda import select_cuda_version
 from airpods.comfyui import (
     ComfyProvider,
@@ -273,18 +274,9 @@ def _service_spec_from_config(
             else:
                 env["PYTHONPATH"] = site_packages
 
-    # Conditionally inject Ollama configuration for open-webui service
-    if name == "open-webui" and service.auto_configure_ollama:
-        ollama_service = config.services.get("ollama")
-        if ollama_service and ollama_service.ports:
-            ollama_port = ollama_service.ports[0].host
-            env.update(
-                {
-                    "OLLAMA_BASE_URL": f"http://localhost:{ollama_port}",
-                    "OPENAI_API_BASE_URL": f"http://localhost:{ollama_port}/v1",
-                    "OPENAI_API_KEY": "ollama",
-                }
-            )
+    # Wire clients to enabled backends (user-provided env always wins).
+    for key, value in connection_env(name, service, config).items():
+        env.setdefault(key, value)
 
     # Set userns_mode for mmartial ComfyUI (needs keep-id for proper file ownership at pod level)
     userns_mode = None
@@ -330,6 +322,17 @@ def _service_spec_from_config(
         memory=service.resources.memory,
         cpus=service.resources.cpus,
     )
+
+
+def build_service_spec(
+    name: str, config: Optional[AirpodsConfig] = None
+) -> Optional[ServiceSpec]:
+    """Build one service spec, enabled or not; None when it is not configured."""
+    config = config or get_config()
+    service = config.services.get(name)
+    if service is None:
+        return None
+    return _service_spec_from_config(name, service, config)
 
 
 def load_service_specs(

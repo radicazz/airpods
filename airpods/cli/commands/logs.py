@@ -45,7 +45,7 @@ def register(app: typer.Typer) -> CommandMap:
         lines = lines if lines is not None else get_cli_config().log_lines
         if lines <= 0:
             raise typer.BadParameter("log lines must be positive")
-        specs = resolve_services(service)
+        specs = resolve_services(service, allow_disabled=True)
         ensure_runtime_available()
         if follow and len(specs) > 1:
             console.print(

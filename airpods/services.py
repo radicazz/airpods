@@ -153,7 +153,7 @@ class ServiceManager:
         self.required_dependencies = list(
             required_dependencies
             if required_dependencies is not None
-            else [runtime.runtime_name, "uv"]
+            else [runtime.runtime_name]
         )
         self.optional_dependencies = list(optional_dependencies or [])
         self.skip_dependency_checks = skip_dependency_checks

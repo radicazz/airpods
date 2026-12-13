@@ -134,15 +134,51 @@ def refresh_cli_context() -> None:
     _MANAGER = None
 
 
-def resolve_services(names: Optional[list[str]]) -> list[ServiceSpec]:
-    """Resolve names to service specs with alias support, surfacing Typer-friendly errors."""
+def canonical_service_name(name: str) -> str:
+    """Map a user-typed service name or alias to its configured name."""
+    lower_name = name.lower()
+    return SERVICE_NAME_ALIASES.get(lower_name, lower_name)
+
+
+def resolve_services(
+    names: Optional[list[str]], *, allow_disabled: bool = False
+) -> list[ServiceSpec]:
+    """Resolve names to service specs with alias support, surfacing Typer-friendly errors.
+
+    ``allow_disabled`` lets inspection/teardown commands (stop, status, logs)
+    address a service that is disabled in config, e.g. one that was disabled
+    while its container was still running.
+    """
     if names is None:
         names = []
-    normalized = []
-    for name in names:
-        lower_name = name.lower()
-        canonical = SERVICE_NAME_ALIASES.get(lower_name, lower_name)
-        normalized.append(canonical)
+    normalized = [canonical_service_name(name) for name in names]
+    if allow_disabled and normalized:
+        config = get_config()
+        disabled = {
+            name
+            for name in normalized
+            if name in config.services and not config.services[name].enabled
+        }
+        if disabled:
+            enabled_names = [name for name in normalized if name not in disabled]
+            try:
+                enabled_specs = (
+                    {spec.name: spec for spec in manager.resolve(enabled_names)}
+                    if enabled_names
+                    else {}
+                )
+            except UnknownServiceError as exc:  # noqa: B904
+                raise typer.BadParameter(str(exc)) from exc
+            resolved = []
+            for name in normalized:
+                spec = (
+                    config_module.build_service_spec(name, config)
+                    if name in disabled
+                    else enabled_specs[name]
+                )
+                if spec is not None:
+                    resolved.append(spec)
+            return resolved
     try:
         return manager.resolve(normalized)
     except UnknownServiceError as exc:  # noqa: B904
@@ -167,6 +203,30 @@ def resolve_services(names: Optional[list[str]]) -> list[ServiceSpec]:
                 )
             raise typer.BadParameter(message) from exc
         raise typer.BadParameter(str(exc)) from exc
+
+
+def with_existing_disabled_services(specs: list[ServiceSpec]) -> list[ServiceSpec]:
+    """Append disabled services whose pods still exist in the runtime.
+
+    Used when no service names are given, so ``stop``/``status`` still reach a
+    service that was disabled after it was started. Requires the runtime.
+    """
+    config = get_config()
+    disabled = [
+        name
+        for name, service in config.services.items()
+        if not service.enabled and name not in {spec.name for spec in specs}
+    ]
+    if not disabled:
+        return specs
+    rows = manager.pod_status_rows() or {}
+    extra = []
+    for name in disabled:
+        if config.services[name].pod in rows:
+            spec = config_module.build_service_spec(name, config)
+            if spec is not None:
+                extra.append(spec)
+    return specs + extra
 
 
 def ensure_runtime_available() -> None:

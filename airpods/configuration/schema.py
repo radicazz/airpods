@@ -55,7 +55,7 @@ class CLIConfig(BaseModel):
 
 
 class DependenciesConfig(BaseModel):
-    required: List[str] = Field(default_factory=lambda: ["uv"])
+    required: List[str] = Field(default_factory=list)
     runtime_deps: Dict[str, List[str]] = Field(
         default_factory=lambda: {
             "podman": ["podman"],
@@ -64,6 +64,14 @@ class DependenciesConfig(BaseModel):
     )
     optional: List[str] = Field(default_factory=lambda: ["nvidia-smi"])
     skip_checks: bool = False
+
+    @field_validator("required", mode="after")
+    @classmethod
+    def drop_legacy_uv(cls, value: List[str]) -> List[str]:
+        # Older defaults listed "uv" as required although airpods never runs it,
+        # which blocked pip/pipx installs. Configs generated back then still
+        # carry it, so ignore it rather than failing startup.
+        return [dep for dep in value if dep != "uv"]
 
 
 class PortMapping(BaseModel):
@@ -236,6 +244,7 @@ class ServiceConfig(BaseModel):
     cuda_override: Optional[str] = None
     auto_pull_models: List[str] = Field(default_factory=list)
     auto_configure_ollama: bool = False
+    connect: List[str] = Field(default_factory=list)
     command_args: Dict[str, CommandArgValue] = Field(default_factory=dict)
     entrypoint_override: Optional[List[str]] = None
     default_model: Optional[str] = None
@@ -264,6 +273,28 @@ class ServiceConfig(BaseModel):
             return [value]
         return value
 
+    @field_validator("connect", mode="before")
+    @classmethod
+    def normalize_connect(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, str):
+            value = [value]
+        aliases = {
+            "comfy": "comfyui",
+            "comfy-ui": "comfyui",
+            "llama": "llamacpp",
+            "llama-cpp": "llamacpp",
+            "llama.cpp": "llamacpp",
+        }
+        cleaned = []
+        for item in value:
+            name = str(item).strip().lower()
+            name = aliases.get(name, name)
+            if name and name not in cleaned:
+                cleaned.append(name)
+        return cleaned
+
     @field_validator("entrypoint_override")
     @classmethod
     def normalize_entrypoint_override(cls, value):
@@ -285,13 +316,24 @@ class AirpodsConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     @model_validator(mode="after")
-    def ensure_required_services(self) -> "AirpodsConfig":
-        required = {"ollama", "open-webui"}
-        missing = sorted(name for name in required if name not in self.services)
-        if missing:
-            raise ValueError(
-                f"Missing required service definitions: {', '.join(missing)}"
-            )
+    def validate_connections(self) -> "AirpodsConfig":
+        from airpods.connections import SUPPORTED_CONNECTIONS
+
+        for name, service in self.services.items():
+            if not service.connect:
+                continue
+            supported = SUPPORTED_CONNECTIONS.get(name)
+            if supported is None:
+                raise ValueError(
+                    f"services.{name}.connect is not supported; "
+                    f"only {', '.join(sorted(SUPPORTED_CONNECTIONS))} can connect to backends"
+                )
+            unknown = [t for t in service.connect if t not in supported]
+            if unknown:
+                raise ValueError(
+                    f"services.{name}.connect: unsupported target(s) {', '.join(unknown)}; "
+                    f"choose from {', '.join(supported)}"
+                )
         return self
 
     @model_validator(mode="after")

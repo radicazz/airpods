@@ -11,6 +11,7 @@ from airpods import __version__, gpu as gpu_utils, ui
 import airpods.config as config_module
 from airpods.configuration import get_config
 from airpods.logging import console
+from airpods.state import state_root
 from airpods.system import detect_cuda_compute_capability
 from airpods.updates import (
     check_for_update,
@@ -49,6 +50,43 @@ def _scan_for_legacy_ui_imports(root: Path) -> list[tuple[Path, list[str]]]:
         if hits:
             matches.append((path, hits))
     return matches
+
+
+def _report_connections(config) -> None:
+    """Show how Open WebUI is wired to backends and when env wiring stops applying."""
+    from airpods.connections import backend_url, connect_targets
+
+    service = config.services.get("open-webui")
+    if service is None or not service.enabled:
+        return
+    targets = connect_targets("open-webui", service)
+    if not targets:
+        console.print(
+            "[dim]Open WebUI connections: none configured by airpods "
+            "(set services.open-webui.connect to wire backends).[/]"
+        )
+        return
+    console.print("[info]Open WebUI connections:[/]")
+    for target in targets:
+        url = backend_url(config, target)
+        if url:
+            console.print(f"  [ok]{target}[/] → {url}")
+        else:
+            console.print(f"  [warn]{target}[/] → not wired (service disabled)")
+    spec = config_module.REGISTRY.get("open-webui")
+    data_dir = next(
+        (
+            Path(mount.source)
+            for mount in (spec.volumes if spec else [])
+            if mount.target == "/app/backend/data"
+        ),
+        None,
+    )
+    if data_dir is not None and (data_dir / "webui.db").exists():
+        console.print(
+            "[dim]Open WebUI is already initialized: it keeps connection settings in its "
+            "database, so later connect changes must be made in Admin Settings → Connections.[/]"
+        )
 
 
 def register(app: typer.Typer) -> CommandMap:
@@ -147,17 +185,25 @@ def register(app: typer.Typer) -> CommandMap:
                             f"[warn]llamacpp port conflict: {mapping.host} also used by {name}[/]"
                         )
 
-            from airpods.state import state_root
-
             gguf_path = state_root() / "volumes" / "airpods_models" / "gguf"
-            if gguf_path.exists():
-                writable = os.access(gguf_path, os.W_OK)
-            else:
-                writable = os.access(gguf_path.parent, os.W_OK)
+            # The store is created on first use; judge the nearest existing dir.
+            probe = gguf_path
+            while not probe.exists() and probe != probe.parent:
+                probe = probe.parent
+            writable = os.access(probe, os.W_OK)
             if writable:
                 console.print(f"[ok]GGUF store writable: {gguf_path}[/]")
             else:
                 console.print(f"[warn]GGUF store not writable: {gguf_path}[/]")
+
+        _report_connections(config)
+
+        from .config import _listen_warnings
+
+        for name, service in config.services.items():
+            if service.enabled:
+                for warning in _listen_warnings(name, service):
+                    console.print(f"[warn]{warning}[/]")
 
         custom_nodes_dir = state_root() / "volumes" / "comfyui_custom_nodes"
         legacy_hits = _scan_for_legacy_ui_imports(custom_nodes_dir)

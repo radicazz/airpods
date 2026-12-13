@@ -8,7 +8,7 @@ Run `airpods start comfyui llamacpp --wait` for llama.cpp nodes, or `airpods sta
 
 Choose an AirPods node in ComfyUI, provide its prompt/chat inputs, and connect the `text` output downstream. Ollama nodes also require an installed Ollama model. Embedding nodes are not implemented.
 
-Set the environment variables below in `[services.comfyui.env]` when backend ports differ from the defaults. Both services use host networking, so the defaults use `localhost`.
+Airpods sets `AIRPODS_LLAMACPP_URL` and `AIRPODS_OLLAMA_URL` from the enabled backends' configured host ports, so changing a backend port keeps the nodes working. Set them in `[services.comfyui.env]` only to point at another server; your values win. Both services use host networking, so the URLs use `localhost`.
 
 ## Nodes
 

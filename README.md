@@ -37,6 +37,24 @@ airpods stop comfyui                # Only stop ComfyUI (if running)
 
 Run `airpods --help` for all available commands and options.
 
+### One service or several
+
+Each service runs on its own; use only the ones you need:
+
+```bash
+airpods config init --only ollama   # write a config with just Ollama enabled
+airpods start                       # starts only enabled services
+```
+
+On a fresh install, a first `airpods start ollama` creates the same config automatically. To plug services together, wire Open WebUI to the backends before its first start:
+
+```bash
+airpods config set services.open-webui.connect '["ollama", "llamacpp", "comfyui"]' --type json
+airpods start --wait
+```
+
+See [connecting services](docs/commands/config.md#connecting-services) for details and caveats.
+
 ## Get Started
 
 ### Requirements
@@ -73,7 +91,7 @@ uv tool install "git+https://github.com/radicazz/airpods.git@main"
 - [Open WebUI plugins](plugins/open-webui/README.md) and [ComfyUI nodes](plugins/comfyui/README.md)
 - [Project goals](docs/goals.md), [roadmap](TODO.md), and [development workflow](AGENTS.md)
 
-All services use host networking. The default UI URLs are `http://localhost:3000` (Open WebUI) and `http://localhost:8188` (ComfyUI); backend ports are 11434 (Ollama) and 11435 (llama.cpp). Set `services.open-webui.auto_configure_ollama = true` to inject Ollama connection settings, or configure connections in WebUI.
+All services use host networking. The default UI URLs are `http://localhost:3000` (Open WebUI) and `http://localhost:8188` (ComfyUI); backend ports are 11434 (Ollama) and 11435 (llama.cpp). New configs bind the backends to `127.0.0.1`. Configs created before 0.27 may still expose them; `airpods doctor` warns about this ([network exposure](docs/commands/config.md#network-exposure)).
 
 Use `airpods start --wait` to wait for readiness, `--cpu` to force CPU execution, and `--pre-fetch` to download missing images ahead of time. Startup may offer model/image downloads; `--yes` accepts those prompts. `airpods doctor` reports runtime and GPU setup issues.
 

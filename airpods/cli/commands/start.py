@@ -12,7 +12,7 @@ from airpods.system import detect_gpu, detect_cuda_compute_capability
 from airpods.cuda import select_cuda_version, get_cuda_info_display
 from airpods.services import ServiceSpec
 from airpods.configuration import get_config
-from airpods import gguf, state
+from airpods import gguf
 
 from ..common import (
     COMMAND_CONTEXT,
@@ -87,6 +87,31 @@ def _select_llamacpp_model(
     return available[ui.choose_option("Model to launch", labels, default=default)]
 
 
+def _connection_hints(specs: list[ServiceSpec], pod_rows: dict) -> list[str]:
+    """Name connected backends that are enabled but neither requested nor running."""
+    from airpods.connections import connect_targets
+
+    config = get_config()
+    requested = {spec.name for spec in specs}
+    hints: list[str] = []
+    for spec in specs:
+        service = config.services.get(spec.name)
+        if service is None:
+            continue
+        for target in connect_targets(spec.name, service):
+            backend = config.services.get(target)
+            if backend is None or not backend.enabled or target in requested:
+                continue
+            row = pod_rows.get(backend.pod) or {}
+            if str(row.get("Status", "")).lower().startswith("running"):
+                continue
+            hints.append(
+                f"{spec.name} is connected to {target}, which is not running; "
+                f"start it with 'airpods start {target}'."
+            )
+    return hints
+
+
 def register(app: typer.Typer) -> CommandMap:
     @app.command(context_settings=COMMAND_CONTEXT)
     def start(
@@ -135,7 +160,6 @@ def register(app: typer.Typer) -> CommandMap:
         # Ensure user config exists
         from airpods.configuration import locate_config_file
         from airpods.state import configs_dir
-        from airpods.configuration.defaults import DEFAULT_CONFIG_DICT
         import tomlkit
         from airpods.paths import detect_repo_root
 
@@ -148,11 +172,32 @@ def register(app: typer.Typer) -> CommandMap:
             if not should_create and repo_root and config_path:
                 should_create = config_path.is_relative_to(repo_root)
             if should_create:
+                # A first `airpods start <service...>` says which services the
+                # user wants: enable only those instead of every service.
+                from airpods.configuration.defaults import default_config_dict
+                from ..common import canonical_service_name
+
+                # --pre-fetch only downloads images, so it does not imply intent
+                # to use just those services.
+                requested = (
+                    [canonical_service_name(name) for name in service]
+                    if service and not pre_fetch
+                    else None
+                )
+                try:
+                    initial = default_config_dict(requested)
+                except ValueError as exc:
+                    raise typer.BadParameter(str(exc)) from exc
                 user_config_path.parent.mkdir(parents=True, exist_ok=True)
                 document = tomlkit.document()
-                document.update(DEFAULT_CONFIG_DICT)
+                document.update(initial)
                 user_config_path.write_text(tomlkit.dumps(document), encoding="utf-8")
                 console.print(f"[ok]Created default config at {user_config_path}[/]")
+                if requested:
+                    console.print(
+                        f"[info]Enabled only: {', '.join(dict.fromkeys(requested))}. "
+                        "Enable others with 'airpods config set services.<name>.enabled true'.[/]"
+                    )
                 refresh_cli_context()
                 config_path = user_config_path
 
@@ -183,18 +228,8 @@ def register(app: typer.Typer) -> CommandMap:
             gpu_passthrough_ready=manager.gpu_device_flag is not None,
         )
 
-        selected_model = (
-            _select_llamacpp_model(
-                specs, requested=model, sole_target=len(specs) == 1, yes=yes
-            )
-            if not pre_fetch
-            else None
-        )
-        if selected_model:
-            specs = [
-                _with_llamacpp_model(s, selected_model) if s.name == "llamacpp" else s
-                for s in specs
-            ]
+        if pre_fetch and model:
+            console.print("[warn]--model is ignored with --pre-fetch.[/]")
 
         if pre_fetch:
             specs_for_download: list[ServiceSpec] = []
@@ -244,6 +279,32 @@ def register(app: typer.Typer) -> CommandMap:
                     needs_start.append(spec)
             else:
                 needs_start.append(spec)
+
+        for hint in _connection_hints(specs, pod_rows):
+            console.print(f"[info]{hint}[/]")
+
+        # Pick the llama.cpp model only for a fresh start: a running server keeps
+        # its model, so say so instead of silently ignoring --model.
+        selected_model = None
+        if any(spec.name == "llamacpp" for spec in already_running):
+            if model:
+                console.print(
+                    "[warn]llamacpp is already running, so --model was not applied. "
+                    "Run 'airpods stop llamacpp' and start it again to switch models.[/]"
+                )
+        else:
+            selected_model = _select_llamacpp_model(
+                specs, requested=model, sole_target=len(specs) == 1, yes=yes
+            )
+        if selected_model:
+            specs = [
+                _with_llamacpp_model(s, selected_model) if s.name == "llamacpp" else s
+                for s in specs
+            ]
+            needs_start = [
+                _with_llamacpp_model(s, selected_model) if s.name == "llamacpp" else s
+                for s in needs_start
+            ]
 
         # Sync plugins even if services are already running.
         from airpods import plugins  # noqa: F401
@@ -300,6 +361,9 @@ def register(app: typer.Typer) -> CommandMap:
                     already_running=specs,
                 )
             else:
+                _launch._maybe_auto_pull_ollama_models(
+                    specs, cli_config=cli_config, verbose=verbose
+                )
                 render_status(specs)
             return
 
@@ -360,53 +424,12 @@ def register(app: typer.Typer) -> CommandMap:
             specs_for_download.append(spec)
 
         # Validate llama.cpp model presence before pulling images.
-        needs_llamacpp = any(spec.name == "llamacpp" for spec in specs_to_start)
-        llamacpp_cfg = config.services.get("llamacpp") if needs_llamacpp else None
-        if llamacpp_cfg:
-            model_arg = None
-            if llamacpp_cfg.command_args:
-                model_arg = llamacpp_cfg.command_args.get("model")
-            if selected_model:
-                model_arg = None  # chosen from the store, already validated
-            if isinstance(model_arg, str) and model_arg.startswith("/models/"):
-                rel = model_arg[len("/models/") :]
-                host_models = state.resolve_volume_path("airpods_models/gguf")
-                model_path = host_models / rel
-                if not model_path.exists():
-                    console.print(f"[warn]llamacpp model not found: {model_path}[/]")
-                    if llamacpp_cfg.default_model_url:
-                        console.print("[info]Default model is configured.[/]")
-                        if yes or ui.confirm_action(
-                            "Download the default model now?", default=True
-                        ):
-                            try:
-                                gguf.download_model(
-                                    llamacpp_cfg.default_model_url, name=rel
-                                )
-                                console.print(
-                                    f"[ok]Downloaded default model to {model_path}[/]"
-                                )
-                            except Exception as exc:
-                                console.print(
-                                    f"[error]Failed to download default model: {exc}[/]"
-                                )
-                                raise typer.Exit(code=1)
-                        else:
-                            console.print(
-                                "[info]Download a GGUF file into the store, then retry:[/]"
-                            )
-                            console.print(
-                                f"[info]  airpods gguf pull <url> --name {rel}[/]"
-                            )
-                            raise typer.Exit(code=1)
-                    else:
-                        console.print(
-                            "[info]Download a GGUF file into the store, then retry:[/]"
-                        )
-                        console.print(
-                            f"[info]  airpods gguf pull <url> --name {rel}[/]"
-                        )
-                        raise typer.Exit(code=1)
+        if any(spec.name == "llamacpp" for spec in specs_to_start):
+            _launch._ensure_llamacpp_model(
+                config.services.get("llamacpp"),
+                selected_model=selected_model,
+                yes=yes,
+            )
 
         # Final user confirmation before any image pulls or pod/container
         # launch. This is deliberately placed after *all* checks and

@@ -18,7 +18,7 @@ Outstanding work only. Supported behavior is documented in [README](README.md) a
 
 ## Reliability and Distribution
 
-- Expand meaningful unit coverage (long-term target above 90%; current enforced minimum is 55%).
+- Expand meaningful unit coverage (long-term target above 90%; current enforced minimum is 60%).
 - Add real Podman/Docker smoke tests, GPU integration checks where available, and startup benchmarks.
 - Expand plugin import/validation coverage, including upstream WebUI schema changes.
 - Add optional full-volume backups including model binaries and config migration tools.

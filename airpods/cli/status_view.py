@@ -127,7 +127,7 @@ def render_status(specs: List[ServiceSpec], *, show_legend: bool = True) -> None
             table.add_row(
                 spec.name,
                 health if spec.health_path else "[ok]running",
-                ", ".join(format_host_urls(host_ports)) or "-",
+                ", ".join(format_host_urls(host_ports, spec=spec)) or "-",
             )
             continue
         exit_code = state.get("ExitCode", 0)
@@ -181,9 +181,29 @@ def collect_host_ports(spec: ServiceSpec, port_bindings: dict[str, Any]) -> List
     return host_ports
 
 
-def format_host_urls(host_ports: List[int]) -> List[str]:
-    """Format user-friendly host URLs for each host port."""
-    host = _resolve_host_ip()
+_LOOPBACK_PREFIXES = ("127.", "localhost", "::1", "[::1]")
+
+
+def binds_loopback(spec: Optional[ServiceSpec]) -> bool:
+    """True when the service is configured to listen on loopback only."""
+    if spec is None:
+        return False
+    ollama_host = (spec.env or {}).get("OLLAMA_HOST")
+    if ollama_host:
+        host = ollama_host.split("://", 1)[-1]
+        if host.startswith(_LOOPBACK_PREFIXES):
+            return True
+    command = list(spec.command or [])
+    if "--host" in command and command.index("--host") + 1 < len(command):
+        return command[command.index("--host") + 1].startswith(_LOOPBACK_PREFIXES)
+    return False
+
+
+def format_host_urls(
+    host_ports: List[int], *, spec: Optional[ServiceSpec] = None
+) -> List[str]:
+    """Format user-friendly host URLs; loopback-only services get localhost."""
+    host = "localhost" if binds_loopback(spec) else _resolve_host_ip()
     return [f"http://{host}:{port}" for port in host_ports]
 
 

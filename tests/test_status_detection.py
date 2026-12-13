@@ -383,3 +383,43 @@ class TestRenderStatus_Running:
 
         # Verify the table was printed
         assert mock_console.print.called
+
+
+def test_loopback_services_show_localhost_urls(monkeypatch):
+    from airpods.cli import status_view
+    from airpods.services import ServiceSpec
+
+    monkeypatch.setattr(status_view, "_resolve_host_ip", lambda: "192.168.1.5")
+    ollama = ServiceSpec(
+        name="ollama",
+        pod="p",
+        container="c",
+        image="i",
+        env={"OLLAMA_HOST": "127.0.0.1:11434"},
+    )
+    llama = ServiceSpec(
+        name="llamacpp",
+        pod="p",
+        container="c",
+        image="i",
+        command=["--host", "127.0.0.1", "--port", "11435"],
+    )
+    exposed = ServiceSpec(
+        name="llamacpp",
+        pod="p",
+        container="c",
+        image="i",
+        command=["--host", "0.0.0.0"],
+    )
+    webui = ServiceSpec(name="open-webui", pod="p", container="c", image="i")
+
+    assert status_view.format_host_urls([11434], spec=ollama) == [
+        "http://localhost:11434"
+    ]
+    assert status_view.format_host_urls([11435], spec=llama) == [
+        "http://localhost:11435"
+    ]
+    assert status_view.format_host_urls([1], spec=exposed) == ["http://192.168.1.5:1"]
+    assert status_view.format_host_urls([3000], spec=webui) == [
+        "http://192.168.1.5:3000"
+    ]

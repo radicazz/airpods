@@ -16,6 +16,7 @@ from ..common import (
     is_verbose_mode,
     manager,
     resolve_services,
+    with_existing_disabled_services,
 )
 from ..completions import service_name_completion
 from ..help import command_help_option, maybe_show_command_help
@@ -45,8 +46,10 @@ def register(app: typer.Typer) -> CommandMap:
         timeout = timeout if timeout is not None else get_cli_config().stop_timeout
         if timeout <= 0:
             raise typer.BadParameter("stop timeout must be positive")
-        specs = resolve_services(service)
+        specs = resolve_services(service, allow_disabled=True)
         ensure_runtime_available()
+        if not service:
+            specs = with_existing_disabled_services(specs)
 
         # Check verbose mode from context
         verbose = is_verbose_mode(ctx)

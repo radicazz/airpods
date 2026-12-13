@@ -36,7 +36,7 @@ ctx_size = 4096
 n_gpu_layers = 40
 threads = 8
 port = "{{services.llamacpp.ports.0.host}}"
-host = "0.0.0.0"
+host = "127.0.0.1"  # loopback only; use 0.0.0.0 to serve other machines
 ```
 
 Keys become kebab-case flags (`ctx_size` → `--ctx-size`). True booleans produce a flag, false booleans omit it, lists repeat the flag, and other values become separate arguments. Arguments are passed without shell interpolation. `entrypoint_override` can replace `/app/llama-server`.
@@ -45,10 +45,10 @@ Keys become kebab-case flags (`ctx_size` → `--ctx-size`). True booleans produc
 
 Airpods starts llama.cpp with one explicit `--model`. Keeping multiple GGUF files in the store does not make them selectable in the built-in llama.cpp UI. Use the stop/configure/start sequence above to switch the served model.
 
-Upstream [llama.cpp router mode](https://github.com/ggml-org/llama.cpp/tree/master/tools/server#using-multiple-models) supports loading different models on demand and routing API requests by model name. It requires starting without `--model`, with `--models-dir /models` for this store; the built-in UI supports model selection in router mode. Airpods 0.26.1 keeps its single-model default. Using models simultaneously also requires enough RAM/VRAM; separate server instances need distinct host ports and container/pod names.
+Upstream [llama.cpp router mode](https://github.com/ggml-org/llama.cpp/tree/master/tools/server#using-multiple-models) supports loading different models on demand and routing API requests by model name. It requires starting without `--model`, with `--models-dir /models` for this store; the built-in UI supports model selection in router mode. Airpods keeps its single-model default. Using models simultaneously also requires enough RAM/VRAM; separate server instances need distinct host ports and container/pod names.
 
 ## Clients and Persistence
 
-In Open WebUI's connection settings, add an OpenAI-compatible connection pointing to `http://localhost:11435/v1`. Both services share the host network; changing the server port requires updating this URL. Airpods' `auto_configure_ollama` setting configures Ollama, so configure the llama.cpp connection separately.
+Set `services.open-webui.connect = ["llamacpp"]` (see [connecting services](../commands/config.md#connecting-services)) before WebUI's first start to add an OpenAI-compatible connection to `http://localhost:11435/v1`. For an already-initialized WebUI, add that connection under Admin Settings → Connections. If you set `command_args.api_key`, the connection uses it.
 
-The bundled [ComfyUI nodes](../../plugins/comfyui/custom_nodes/comfyui-airpods/README.md) use the same `/v1` endpoint. Stop/start preserves GGUF files; `state clean --volumes` removes configured bind-mounted data. Backups include non-GGUF files from this store, so keep model binaries separately or download them again.
+The bundled [ComfyUI nodes](../../plugins/comfyui/custom_nodes/comfyui-airpods/README.md) use the same `/v1` endpoint; airpods passes them the configured port automatically. Stop/start preserves GGUF files; `state clean --volumes` removes configured bind-mounted data. Backups include non-GGUF files from this store, so keep model binaries separately or download them again.

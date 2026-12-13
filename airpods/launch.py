@@ -25,7 +25,11 @@ from airpods.runtime import ContainerRuntimeError
 from airpods.services import ServiceSpec
 
 if TYPE_CHECKING:
-    from airpods.configuration.schema import CLIConfig, CustomNodeInstall
+    from airpods.configuration.schema import (
+        CLIConfig,
+        CustomNodeInstall,
+        ServiceConfig,
+    )
 
 # NOTE: CLIConfig and CustomNodeInstall are only used in annotations and
 # are kept as strings or imported inside the small number of functions that
@@ -327,6 +331,103 @@ def _maybe_install_custom_node_requirements(
             )
 
 
+def _ensure_llamacpp_model(
+    service: "ServiceConfig | None", *, selected_model: str | None, yes: bool
+) -> None:
+    """Make sure the GGUF that llama.cpp will load exists in the model store.
+
+    Offers to download ``default_model_url`` when the configured model is
+    missing; exits with status 1 when it cannot be obtained.
+    """
+    import typer
+
+    from airpods import gguf, ui
+
+    if service is None or selected_model:
+        return  # a model picked from the store was already validated
+    model_arg = (service.command_args or {}).get("model")
+    if not (isinstance(model_arg, str) and model_arg.startswith("/models/")):
+        return
+    rel = model_arg[len("/models/") :]
+    model_path = gguf.gguf_models_dir() / rel
+    if model_path.exists():
+        return
+
+    console.print(f"[warn]llamacpp model not found: {model_path}[/]")
+    if service.default_model_url:
+        console.print("[info]Default model is configured.[/]")
+        if yes or ui.confirm_action("Download the default model now?", default=True):
+            try:
+                gguf.download_model(service.default_model_url, name=rel)
+            except Exception as exc:
+                console.print(f"[error]Failed to download default model: {exc}[/]")
+                raise typer.Exit(code=1)
+            console.print(f"[ok]Downloaded default model to {model_path}[/]")
+            return
+    console.print("[info]Download a GGUF file into the store, then retry:[/]")
+    console.print(f"[info]  airpods gguf pull <url> --name {rel}[/]")
+    raise typer.Exit(code=1)
+
+
+def _maybe_auto_pull_ollama_models(
+    specs: list[ServiceSpec],
+    *,
+    cli_config: "CLIConfig",
+    verbose: bool,
+    ready: bool = False,
+) -> None:
+    """Pull ``services.ollama.auto_pull_models`` that are not installed yet.
+
+    ``ready`` means the caller already verified Ollama's health; otherwise the
+    Ollama API is polled (up to ``cli.startup_timeout``) so auto-pull also works
+    without ``start --wait``.
+    """
+    if not any(spec.name == "ollama" for spec in specs):
+        return
+    from airpods import ollama as ollama_module
+    from airpods.cli import pull as _pull_cli
+    from airpods.cli.common import get_ollama_port
+    from airpods.configuration import get_config
+
+    service = get_config().services.get("ollama")
+    models = list(service.auto_pull_models) if service else []
+    if not models:
+        return
+    port = get_ollama_port()
+
+    if not ready:
+        deadline = time.monotonic() + cli_config.startup_timeout
+        with status_spinner("Waiting for Ollama to accept model pulls"):
+            while not ollama_module.ensure_ollama_available(
+                port, timeout=cli_config.ping_timeout
+            ):
+                if time.monotonic() >= deadline:
+                    console.print(
+                        "[warn]Ollama did not become ready; skipped auto_pull_models. "
+                        "Pull later with 'airpods models pull <model>'.[/]"
+                    )
+                    return
+                time.sleep(cli_config.startup_check_interval)
+
+    try:
+        installed = ollama_module.list_models(port)
+    except Exception as exc:
+        console.print(f"[warn]Auto-pull failed: {exc}[/]")
+        return
+    installed_names = {model.get("name") for model in installed}
+    to_pull = [model for model in models if model not in installed_names]
+    if not to_pull:
+        if verbose:
+            console.print("[info]All auto-pull models already installed[/]")
+        return
+    console.print(f"[info]Auto-pulling {len(to_pull)} model(s)...[/]")
+    for model_name in to_pull:
+        try:
+            _pull_cli._pull_ollama_model_with_progress(model_name, port, ollama_module)
+        except Exception as exc:
+            console.print(f"  [warn]Failed to pull {model_name}: {exc}[/]")
+
+
 def perform_start(
     specs_to_start: list[ServiceSpec],
     *,
@@ -346,9 +447,6 @@ def perform_start(
     mgr = manager or __import__("airpods.cli.common", fromlist=["manager"]).manager
 
     from airpods import __version__ as _airpods_version
-    from airpods.configuration import get_config
-    from airpods.cli.common import get_ollama_port
-    from airpods.cli import pull as _pull_cli
     from airpods.cli.status_view import check_service_health, collect_host_ports
 
     if gpu_available is None:
@@ -389,6 +487,12 @@ def perform_start(
         _maybe_install_custom_node_requirements(
             specs_to_start,
             nodes=custom_nodes_list or [],
+            verbose=verbose,
+        )
+
+        _maybe_auto_pull_ollama_models(
+            [s for s in selected_specs if s.name not in failed_services],
+            cli_config=cli_config,
             verbose=verbose,
         )
 
@@ -551,43 +655,9 @@ def perform_start(
     if failed or timeout_services:
         raise __import__("typer").Exit(code=1)
 
-    # Auto-pull Ollama models if configured and service is healthy
-    ollama_specs = [s for s in selected_specs if s.name == "ollama"]
-    if ollama_specs and "ollama" in service_urls and "ollama" not in failed_services:
-        from airpods import ollama as ollama_module
-
-        config = get_config()
-        auto_pull = config.services.get("ollama", None)
-        auto_pull_models = auto_pull.auto_pull_models if auto_pull else []
-
-        if auto_pull_models:
-            port = get_ollama_port()
-
-            # Get list of installed models
-            try:
-                installed = ollama_module.list_models(port)
-                installed_names = {m.get("name") for m in installed}
-
-                # Filter out models that are already installed
-                to_pull = [m for m in auto_pull_models if m not in installed_names]
-
-                if to_pull:
-                    console.print(f"[info]Auto-pulling {len(to_pull)} model(s)...[/]")
-
-                    for model_name in to_pull:
-                        try:
-                            _pull_cli._pull_ollama_model_with_progress(
-                                model_name, port, ollama_module
-                            )
-                        except Exception as e:
-                            console.print(
-                                f"  [warn]Failed to pull {model_name}: {e}[/]"
-                            )
-                elif verbose:
-                    console.print("[info]All auto-pull models already installed[/]")
-
-            except Exception as e:
-                console.print(f"[warn]Auto-pull failed: {e}[/]")
+    _maybe_auto_pull_ollama_models(
+        selected_specs, cli_config=cli_config, verbose=verbose, ready=True
+    )
 
     # Auto-import plugins into Open WebUI if service is healthy
     if "open-webui" in service_urls and "open-webui" not in failed_services:

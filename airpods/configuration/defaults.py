@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+from typing import Iterable, Optional
+
 DEFAULT_CONFIG_DICT = {
     "meta": {
         "version": "1.0",
@@ -24,7 +27,7 @@ DEFAULT_CONFIG_DICT = {
         "debug": False,
     },
     "dependencies": {
-        "required": ["uv"],
+        "required": [],
         "runtime_deps": {
             "podman": ["podman"],
             "docker": ["docker"],
@@ -52,9 +55,9 @@ DEFAULT_CONFIG_DICT = {
             "gpu": {"enabled": True, "force_cpu": False},
             "health": {"path": "/api/tags", "expected_status": [200, 299]},
             "env": {
-                "OLLAMA_ORIGINS": "*",
-                "OLLAMA_HOST": "0.0.0.0",
-                "OLLAMA_DEBUG": "1",
+                # Loopback only: Open WebUI (which has its own login) is the
+                # network-facing entrypoint. Use 0.0.0.0:<port> to expose Ollama.
+                "OLLAMA_HOST": "127.0.0.1:{{services.ollama.ports.0.host}}",
             },
             "resources": {},
             "needs_webui_secret": False,
@@ -151,8 +154,29 @@ DEFAULT_CONFIG_DICT = {
                 "n_gpu_layers": 40,
                 "threads": 8,
                 "port": "{{services.llamacpp.ports.0.host}}",
-                "host": "0.0.0.0",
+                "host": "127.0.0.1",
             },
         },
     },
 }
+
+
+def default_config_dict(enabled: Optional[Iterable[str]] = None) -> dict:
+    """Return a copy of the defaults, optionally enabling only ``enabled`` services.
+
+    Unknown names raise ``ValueError`` so callers can report a typo before
+    writing a config file.
+    """
+    data = copy.deepcopy(DEFAULT_CONFIG_DICT)
+    if enabled is None:
+        return data
+    wanted = list(dict.fromkeys(enabled))
+    unknown = [name for name in wanted if name not in data["services"]]
+    if unknown:
+        raise ValueError(
+            f"unknown service(s): {', '.join(unknown)}. "
+            f"available: {', '.join(data['services'])}"
+        )
+    for name, service in data["services"].items():
+        service["enabled"] = name in wanted
+    return data

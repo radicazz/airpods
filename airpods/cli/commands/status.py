@@ -15,6 +15,7 @@ from ..common import (
     ensure_runtime_available,
     is_verbose_mode,
     resolve_services,
+    with_existing_disabled_services,
 )
 from ..completions import service_name_completion
 from ..help import command_help_option, maybe_show_command_help
@@ -39,8 +40,10 @@ def register(app: typer.Typer) -> CommandMap:
     ) -> None:
         """Show pod status."""
         maybe_show_command_help(ctx, help_)
-        specs = resolve_services(service)
+        specs = resolve_services(service, allow_disabled=True)
         ensure_runtime_available()
+        if not service:
+            specs = with_existing_disabled_services(specs)
         if watch is not None and watch <= 0:
             raise typer.BadParameter("watch interval must be positive.")
 

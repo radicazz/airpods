@@ -10,7 +10,7 @@ import shlex
 from collections.abc import MutableMapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Optional, Sequence
 
 import tomlkit
 import typer
@@ -29,7 +29,7 @@ from airpods.configuration import (
     merge_configs,
     reload_config,
 )
-from airpods.configuration.defaults import DEFAULT_CONFIG_DICT
+from airpods.configuration.defaults import DEFAULT_CONFIG_DICT, default_config_dict
 from airpods.configuration.schema import AirpodsConfig
 from airpods.logging import console
 from airpods.state import state_root
@@ -63,9 +63,19 @@ def register(app: typer.Typer) -> CommandMap:
         force: bool = typer.Option(
             False, "--force", "-f", help="Overwrite existing config file."
         ),
+        only: Optional[list[str]] = typer.Option(
+            None,
+            "--only",
+            help="Enable only these services (repeat or comma-separate); others are written disabled.",
+        ),
     ) -> None:
         """Create a default configuration file."""
         maybe_show_command_help(ctx, help_)
+        enabled = _parse_service_list(only) if only else None
+        try:
+            content = _generate_default_toml(enabled)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--only") from exc
         config_path = _default_config_path()
         if config_path.exists() and not force:
             console.print(f"[warn]Config file already exists: {config_path}[/]")
@@ -75,8 +85,10 @@ def register(app: typer.Typer) -> CommandMap:
             raise typer.Exit(code=1)
 
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(_generate_default_toml(), encoding="utf-8")
+        config_path.write_text(content, encoding="utf-8")
         console.print(f"[ok]Created config file: {config_path}[/]")
+        if enabled is not None:
+            console.print(f"[info]Enabled services: {', '.join(enabled)}[/]")
 
     @config_app.command(context_settings=COMMAND_CONTEXT)
     def show(
@@ -318,9 +330,22 @@ def _default_config_path() -> Path:
     )
 
 
-def _generate_default_toml() -> str:
+def _parse_service_list(values: Sequence[str]) -> list[str]:
+    """Split repeated/comma-separated service names and resolve aliases."""
+    from ..common import canonical_service_name
+
+    names: list[str] = []
+    for value in values:
+        for part in value.split(","):
+            part = part.strip()
+            if part:
+                names.append(canonical_service_name(part))
+    return list(dict.fromkeys(names))
+
+
+def _generate_default_toml(enabled: Sequence[str] | None = None) -> str:
     document = tomlkit.document()
-    document.update(DEFAULT_CONFIG_DICT)
+    document.update(default_config_dict(enabled))
     return tomlkit.dumps(document)
 
 
@@ -395,6 +420,50 @@ def _coerce_value(
     raise ValueError(f"Unsupported type: {kind}")
 
 
+def _listen_address(service_name: str, service) -> tuple[str, int] | None:
+    """Return the (host, port) a backend binds to, from its env/command args."""
+    if service_name == "ollama":
+        raw = service.env.get("OLLAMA_HOST")
+        if raw is None:
+            return None
+        raw = raw.split("://", 1)[-1].rstrip("/")
+        host, sep, port = raw.rpartition(":")
+        if not sep:
+            host, port = raw, "11434"
+        try:
+            return host or "127.0.0.1", int(port)
+        except ValueError:
+            return None
+    if service_name == "llamacpp":
+        args = service.command_args or {}
+        try:
+            return str(args.get("host", "127.0.0.1")), int(args.get("port", 8080))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _listen_warnings(service_name: str, service) -> list[str]:
+    """Flag backends that ignore their configured port or listen on every interface."""
+    address = _listen_address(service_name, service)
+    if address is None or not service.ports:
+        return []
+    host, port = address
+    warnings = []
+    expected = service.ports[0].host
+    if port != expected:
+        warnings.append(
+            f"{service_name}: listens on port {port} but ports.0.host is {expected}; "
+            "clients and health checks use the configured port"
+        )
+    if host in {"0.0.0.0", "::", "[::]"}:
+        warnings.append(
+            f"{service_name}: listens on all interfaces ({host}) without authentication; "
+            "use 127.0.0.1 unless other machines need it"
+        )
+    return warnings
+
+
 def _check_config_warnings(config) -> None:
     warnings: list[str] = []
 
@@ -418,6 +487,7 @@ def _check_config_warnings(config) -> None:
             warnings.append(
                 f"{service_name}: using ':latest' image tag (consider pinning the version)"
             )
+        warnings.extend(_listen_warnings(service_name, service))
 
     if warnings:
         console.print("\n[warn]Warnings:[/]")
